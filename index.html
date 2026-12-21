@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Buses de Colombia</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#9fd8ff;font-family:system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;top:0;left:0}
+#hud{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;padding:10px 12px;color:#fff;font-weight:700;font-size:15px;text-shadow:0 2px 4px #000;pointer-events:none;z-index:2;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px}
+#msg{position:fixed;top:45%;left:0;right:0;text-align:center;color:#fff;font-size:20px;font-weight:800;text-shadow:0 2px 6px #000;pointer-events:none;z-index:2}
+#pad{position:fixed;bottom:12px;left:10px;right:10px;display:flex;justify-content:space-between;z-index:3}
+#pad div{display:flex;gap:10px}
+.b{width:78px;height:78px;border-radius:50%;background:rgba(255,255,255,.25);border:2px solid rgba(255,255,255,.7);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:14px;text-align:center}
+.b.g{background:rgba(46,160,67,.55)}
+.b.f{background:rgba(214,39,40,.55)}
+#menu{position:fixed;inset:0;background:rgba(0,0,0,.8);color:#fff;z-index:5;overflow:auto;padding:18px;box-sizing:border-box}
+#menu h1{font-size:22px;margin:6px 0 10px}
+#menu h2{font-size:15px;margin:14px 0 6px;color:#ffd23f}
+.card{display:block;width:100%;text-align:left;background:#1d2630;color:#fff;border:2px solid #334;border-radius:10px;padding:10px;margin:6px 0;font-size:15px}
+.card.sel{border-color:#ffd23f;background:#2a3642}
+.row{display:flex;gap:8px}
+.row .card{text-align:center;margin:0}
+#start{width:100%;margin-top:18px;padding:14px;font-size:18px;font-weight:800;border:0;border-radius:10px;background:#2ea043;color:#fff}
+small{color:#bbb}
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>Buses de Colombia</h1>
+  <small>Prototipo. Elige tu bus y los gráficos.</small>
+  <h2>Bus</h2>
+  <div id="list"></div>
+  <h2>Gráficos</h2>
+  <div class="row" id="gfx"></div>
+  <button id="start">EMPEZAR RUTA</button>
+  <p><small>En el celular: usa los botones de abajo. En PC: flechas o WASD.</small></p>
+</div>
+
+<div id="hud"></div>
+<div id="msg"></div>
+<div id="pad">
+  <div><span class="b" data-k="l">◀</span><span class="b" data-k="r">▶</span></div>
+  <div><span class="b f" data-k="b">FRENO</span><span class="b g" data-k="g">GAS</span></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ---------- Catálogo de buses (marcas ficticias, colores inspirados en los clásicos) ----------
+const BUSES = [
+  {id:'chiva',    name:'Chiva rural',               cap:20, speed:70,  accel:2.5, body:0x2e8b57, stripe:0xf5c400, style:'chiva'},
+  {id:'buseta',   name:'Buseta Sabana Verde',       cap:25, speed:85,  accel:3.0, body:0xffffff, stripe:0x1e5fa8, style:'box'},
+  {id:'microbus', name:'Microbús Llanos',           cap:16, speed:95,  accel:3.5, body:0xffd23f, stripe:0x2a9d8f, style:'box'},
+  {id:'inter',    name:'Intermunicipal Cordillera', cap:45, speed:115, accel:2.2, body:0xeef3f8, stripe:0x1f6fd1, style:'coach'},
+  {id:'doble',    name:'Doble piso Llanura',        cap:60, speed:105, accel:1.8, body:0xc62828, stripe:0xf9c600, style:'double'},
+  {id:'premium',  name:'Premium Andina',            cap:40, speed:130, accel:2.6, body:0xb0b7bf, stripe:0xd7261e, style:'coach'},
+  {id:'urbano',   name:'Urbano Ciudad',             cap:50, speed:80,  accel:3.0, body:0xf2b705, stripe:0x2e7d32, style:'city'}
+];
+
+// ---------- Gráficos ----------
+const GFX = {
+  bajo:  {pr:1,   shadow:false, traffic:5,  fog:140, map:512},
+  medio: {pr:1.5, shadow:true,  traffic:10, fog:220, map:512},
+  alto:  {pr:2,   shadow:true,  traffic:18, fog:320, map:2048}
+};
+const lowEnd = navigator.hardwareConcurrency<=4 || (navigator.deviceMemory||4)<=3;
+let cfg = BUSES[0], gfxName = lowEnd ? 'bajo' : 'medio';
+
+const $ = id => document.getElementById(id);
+const keys = {}, touch = {l:0,r:0,g:0,b:0};
+const S = {running:false,v:0,x:0,dist:0,money:0,pax:0,nextStop:400,armed:false,armedT:0,crashT:0,msg:'',msgT:0};
+let renderer, scene, camera, busMesh, sun, clock;
+const traffic = [], dashes = [];
+
+// ---------- Menú ----------
+function buildMenu(){
+  BUSES.forEach(b=>{
+    const d=document.createElement('button');
+    d.className='card'+(b===cfg?' sel':'');
+    d.innerHTML=`${b.name}<br><small>${b.cap} pasajeros · ${b.speed} km/h máx</small>`;
+    d.onclick=()=>{cfg=b;document.querySelectorAll('#list .card').forEach(c=>c.classList.remove('sel'));d.classList.add('sel');};
+    $('list').appendChild(d);
+  });
+  ['bajo','medio','alto'].forEach(g=>{
+    const d=document.createElement('button');
+    d.className='card'+(g===gfxName?' sel':'');
+    d.textContent=g[0].toUpperCase()+g.slice(1);
+    d.onclick=()=>{gfxName=g;document.querySelectorAll('#gfx .card').forEach(c=>c.classList.remove('sel'));d.classList.add('sel');};
+    $('gfx').appendChild(d);
+  });
+}
+
+// ---------- Construcción de buses y carros (geometría simple, muy liviana) ----------
+const mat = c => new THREE.MeshLambertMaterial({color:c});
+function box(w,h,d,c,x,y,z,parent){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c));
+  m.position.set(x,y,z); m.castShadow=true; parent.add(m); return m;
+}
+const DIMS = {chiva:[2.4,2.3,6], box:[2.3,2.5,5.5], coach:[2.6,2.9,10], double:[2.6,3.9,10], city:[2.5,3,9]};
+
+function makeBus(c){
+  const g=new THREE.Group();
+  const [w,h,l]=DIMS[c.style], base=0.6;
+  box(w,h,l,c.body,0,base+h/2,0,g);                       // carrocería
+  box(w+0.02,0.5,l*0.98,c.stripe,0,base+0.6,0,g);          // franja de color
+  box(w+0.03,h*0.35,l*0.85,0x1b2430,0,base+h*0.65,0,g);    // ventanas
+  box(w*0.9,h*0.5,0.05,0x111820,0,base+h*0.6,l/2+0.01,g);  // parabrisas
+  box(0.4,0.2,0.05,0xffffaa,w*0.3,base+0.5,l/2+0.03,g);    // faros
+  box(0.4,0.2,0.05,0xffffaa,-w*0.3,base+0.5,l/2+0.03,g);
+  if(c.style==='chiva'){ box(w+0.1,0.12,l,0xffd000,0,base+h+0.06,0,g); } // baranda de chiva
+  if(c.style==='double'){ box(w+0.04,0.4,l*0.9,c.stripe,0,base+h*0.9,0,g); }
+  const wg=new THREE.CylinderGeometry(0.5,0.5,0.4,12); wg.rotateZ(Math.PI/2);
+  const pos=[[w/2+0.05,l*0.3],[-w/2-0.05,l*0.3],[w/2+0.05,-l*0.3],[-w/2-0.05,-l*0.3]];
+  pos.forEach(([x,z])=>{const m=new THREE.Mesh(wg,mat(0x111111));m.position.set(x,0.5,z);g.add(m);});
+  return g;
+}
+function makeCar(){
+  const g=new THREE.Group();
+  const col=[0xdddddd,0x333333,0xc0392b,0x2980b9,0xf1c40f][Math.floor(Math.random()*5)];
+  box(1.8,0.9,4,col,0,0.7,0,g);
+  box(1.6,0.6,2,0x222831,0,1.4,-0.2,g);
+  return g;
+}
+
+// ---------- Escena ----------
+function setupRenderer(){
+  const G=GFX[gfxName];
+  renderer=new THREE.WebGLRenderer({antialias:gfxName!=='bajo'});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio,G.pr));
+  renderer.setSize(window.innerWidth,window.innerHeight);
+  renderer.shadowMap.enabled=G.shadow;
+  renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  renderer.domElement.style.position='fixed';
+  document.body.insertBefore(renderer.domElement,document.body.firstChild);
+}
+
+function buildScene(){
+  const G=GFX[gfxName];
+  scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x9fd8ff);
+  scene.fog=new THREE.Fog(0x9fd8ff,G.fog*0.35,G.fog);
+  camera=new THREE.PerspectiveCamera(60,window.innerWidth/window.innerHeight,0.1,1000);
+  scene.add(new THREE.HemisphereLight(0xffffff,0x445533,0.9));
+  sun=new THREE.DirectionalLight(0xffffff,0.8);
+  sun.castShadow=G.shadow;
+  sun.shadow.mapSize.set(G.map,G.map);
+  Object.assign(sun.shadow.camera,{left:-12,right:12,top:12,bottom:-12,near:1,far:120});
+  scene.add(sun); scene.add(sun.target);
+
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(600,600),mat(0x4f8a3c));
+  ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
+  const road=new THREE.Mesh(new THREE.PlaneGeometry(9,600),mat(0x3a3a3a));
+  road.rotation.x=-Math.PI/2; road.position.y=0.01; road.receiveShadow=true; scene.add(road);
+
+  // Marcas de carril (reciclables)
+  const dg=new THREE.PlaneGeometry(0.15,3); dg.rotateX(-Math.PI/2);
+  for(const x of [-1.5,1.5]) for(let z=-220;z<=20;z+=10){
+    const m=new THREE.Mesh(dg,new THREE.MeshBasicMaterial({color:0xffffff}));
+    m.position.set(x,0.02,z); scene.add(m); dashes.push({m,x});
+  }
+  // Montañas/cerros simples a los lados
+  const cg=new THREE.ConeGeometry(12,30,6);
+  for(let i=0;i<16;i++){
+    const m=new THREE.Mesh(cg,mat(0x2f6b2a));
+    m.position.set((Math.random()<.5?-1:1)*(30+Math.random()*60),15,-200+Math.random()*240);
+    scene.add(m);
+  }
+
+  busMesh=makeBus(cfg); busMesh.rotation.y=Math.PI; scene.add(busMesh);
+  for(let i=0;i<G.traffic;i++) spawnCar(-40-Math.random()*160);
+}
+
+function spawnCar(z){
+  const m=makeCar(); scene.add(m);
+  const lane=[-3,0,3][Math.floor(Math.random()*3)];
+  m.position.set(lane,0,z);
+  traffic.push({m, vt:(cfg.speed*0.45+Math.random()*cfg.speed*0.25)/3.6});
+}
+
+// ---------- Lógica ----------
+function update(dt){
+  const steer=(touch.l||keys.ArrowLeft||keys.KeyA?-1:0)+(touch.r||keys.ArrowRight||keys.KeyD?1:0);
+  const gas=touch.g||keys.ArrowUp||keys.KeyW;
+  const brake=touch.b||keys.ArrowDown||keys.KeyS;
+  const maxV=cfg.speed/3.6;
+
+  let acc = gas ? cfg.accel : -0.4;
+  if(brake) acc=-cfg.accel*4;
+  S.v=Math.min(maxV,Math.max(0,S.v+acc*dt));
+
+  S.x=Math.max(-3,Math.min(3,S.x+steer*dt*(2+S.v*0.05)));
+  busMesh.position.set(S.x,0,0);
+  busMesh.rotation.z=-steer*0.04;
+
+  // Carril y tráfico (todo se mueve relativo a la velocidad del bus)
+  for(const d of dashes){ d.m.position.z+=S.v*dt; if(d.m.position.z>20) d.m.position.z-=240; }
+  for(const c of traffic){
+    c.m.position.z+=(S.v-c.vt)*dt;
+    if(c.m.position.z>20||c.m.position.z<-240){
+      c.m.position.set([-3,0,3][Math.floor(Math.random()*3)],0,-120-Math.random()*120);
+      c.vt=(cfg.speed*0.45+Math.random()*cfg.speed*0.25)/3.6;
+    }
+    S.crashT-=dt;
+    if(S.crashT<=0 && Math.abs(c.m.position.x-S.x)<2.2 && Math.abs(c.m.position.z)<4.5){
+      S.v*=0.4; S.crashT=1.2; say('¡Choque! Cuidado con el tráfico');
+    }
+  }
+
+  // Distancia y paradas
+  S.dist+=S.v*dt;
+  if(!S.armed && S.dist>=S.nextStop){ S.armed=true; S.armedT=6; say('Parada: frena hasta detenerte'); }
+  if(S.armed){
+    S.armedT-=dt;
+    if(S.v<2){
+      const drop=Math.floor(Math.random()*S.pax*0.5);
+      const board=Math.floor(Math.random()*(cfg.cap-S.pax+1)*0.6);
+      S.pax+=board-drop; S.money+=board*1500; S.armed=false;
+      S.nextStop=S.dist+500+Math.random()*300;
+      say(`Subieron ${board}, bajaron ${drop}`);
+    } else if(S.armedT<=0){
+      S.armed=false; S.nextStop=S.dist+500; say('Pasaste la parada');
+    }
+  }
+
+  // Cámara y sol
+  camera.position.set(S.x*0.5,4,11);
+  camera.lookAt(S.x*0.7,1.5,-10);
+  sun.position.set(S.x+20,40,10); sun.target.position.set(S.x,0,0);
+
+  // HUD
+  $('hud').innerHTML=`<span>${Math.round(S.v*3.6)} km/h</span><span>${(S.dist/1000).toFixed(2)} km</span><span>Pasajeros ${S.pax}/${cfg.cap}</span><span>$${S.money.toLocaleString('es-CO')}</span>`;
+  if(S.msgT>0){ S.msgT-=dt; if(S.msgT<=0) $('msg').textContent=''; }
+}
+function say(t){ $('msg').textContent=t; S.msgT=3; }
+
+// ---------- Multijugador (base lista, falta servidor) ----------
+const net = {
+  ws:null,
+  id:Math.random().toString(36).slice(2,8),
+  connect(url,room){ // ej: net.connect('wss://mi-servidor.com','sala1')
+    this.ws=new WebSocket(`${url}?room=${room}`);
+    this.ws.onmessage=e=>this.onMsg(JSON.parse(e.data));
+  },
+  onMsg(m){ /* futuro: mostrar los otros buses usando m.x, m.z, m.v y m.bus */ },
+  send(){
+    if(this.ws&&this.ws.readyState===1)
+      this.ws.send(JSON.stringify({id:this.id,bus:cfg.id,x:S.x,z:S.dist,v:S.v}));
+  }
+};
+
+// ---------- Controles ----------
+addEventListener('keydown',e=>keys[e.code]=true);
+addEventListener('keyup',e=>keys[e.code]=false);
+document.querySelectorAll('.b').forEach(el=>{
+  const k=el.dataset.k;
+  el.addEventListener('pointerdown',e=>{e.preventDefault();touch[k]=1;});
+  ['pointerup','pointercancel','pointerleave'].forEach(t=>el.addEventListener(t,e=>{e.preventDefault();touch[k]=0;}));
+});
+
+// ---------- Ciclo principal ----------
+function loop(){
+  requestAnimationFrame(loop);
+  if(!S.running) return;
+  const dt=Math.min(clock.getDelta(),0.05);
+  update(dt);
+  renderer.render(scene,camera);
+}
+
+$('start').onclick=()=>{
+  $('menu').style.display='none';
+  setupRenderer(); buildScene();
+  S.running=true; S.pax=Math.floor(cfg.cap*0.4);
+  clock=new THREE.Clock();
+  setInterval(()=>net.send(),100);
+  loop();
+};
+addEventListener('resize',()=>{
+  if(!renderer) return;
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+buildMenu();
+</script>
+</body>
+</html>
